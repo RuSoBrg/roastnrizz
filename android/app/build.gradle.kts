@@ -85,7 +85,6 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        multiDexEnabled = true
         manifestPlaceholders["ADMOB_APP_ID"] =
             dotEnv["ADMOB_APP_ID_ANDROID"] ?: "ca-app-pub-3940256099942544~3347511713" // Use test ID as fallback
     }
@@ -105,10 +104,6 @@ android {
             )
         }
     }
-}
-
-dependencies {
-    implementation("androidx.multidex:multidex:2.0.1")
 }
 
 flutter {
