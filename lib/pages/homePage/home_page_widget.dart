@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -33,22 +33,47 @@ class _HomePageWidgetState extends State<HomePageWidget> {
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
 
   static const _languageCodes = [
-    'en', 'pt-PT', 'pt-BR', 'es', 'fr', 'de', 'it', 'ru', 'zh', 'ja',
-    'ko', 'ar', 'hi', 'tr', 'vi', 'id', 'th', 'pl', 'nl', 'el', 'bn'
+    'en',
+    'pt-PT',
+    'pt-BR',
+    'es',
+    'fr',
+    'de',
+    'it',
+    'ru',
+    'zh',
+    'ja',
+    'ko',
+    'ar',
+    'hi',
+    'tr',
+    'vi',
+    'id',
+    'th',
+    'pl',
+    'nl',
+    'el',
+    'bn',
   ];
 
   @override
   void initState() {
     super.initState();
     _checkInitialConnectivity();
-    _connectivitySubscription = Connectivity().onConnectivityChanged.listen((results) {
-      if (mounted) setState(() => _isOffline = results.contains(ConnectivityResult.none));
-    });
+    _connectivitySubscription = Connectivity().onConnectivityChanged.listen((
+      results,
+    ) {
+      if (mounted) {
+        setState(() => _isOffline = results.contains(ConnectivityResult.none));
+      }
+    }, onError: (_) {});
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _recoverLostImage();
         _controller.loadUserId();
-        _controller.initDefaultLanguage(View.of(context).platformDispatcher.locale);
+        _controller.initDefaultLanguage(
+          View.of(context).platformDispatcher.locale,
+        );
         if (_personaController.text.isEmpty) {
           _personaController.text = _controller.defaultCelebrity;
         }
@@ -57,8 +82,14 @@ class _HomePageWidgetState extends State<HomePageWidget> {
   }
 
   Future<void> _checkInitialConnectivity() async {
-    final results = await Connectivity().checkConnectivity();
-    if (mounted) setState(() => _isOffline = results.contains(ConnectivityResult.none));
+    try {
+      final results = await Connectivity().checkConnectivity();
+      if (mounted) {
+        setState(() => _isOffline = results.contains(ConnectivityResult.none));
+      }
+    } catch (_) {
+      // Connectivity plugin may be unavailable in tests or unsupported hosts.
+    }
   }
 
   Future<void> _watchRewardedAd() async {
@@ -67,10 +98,8 @@ class _HomePageWidgetState extends State<HomePageWidget> {
       onError: (code) {
         if (code == 'reward_not_earned') {
           _showError(l10n.rewardNotEarned);
-        } else if (code.contains('3')) {
-          _showError("Nenhum anúncio disponível neste momento. Tenta novamente mais tarde.");
         } else {
-          _showError("${l10n.adUnavailable} (Error: $code)");
+          _showError(l10n.adUnavailable);
         }
       },
       onMockAd: () async {
@@ -78,7 +107,7 @@ class _HomePageWidgetState extends State<HomePageWidget> {
           MaterialPageRoute(
             builder: (_) => MockRewardedAdPage(
               onRewardEarned: () async {
-                await _controller.addRewardCredits();
+                await _controller.addRewardCredits(isMockAd: true);
               },
             ),
           ),
@@ -87,11 +116,13 @@ class _HomePageWidgetState extends State<HomePageWidget> {
     );
   }
 
-  Color get _modeAccent =>
-      _controller.isRizzMode ? const Color(0xFFFF3D9A) : const Color(0xFFA855F7);
+  Color get _modeAccent => _controller.isRizzMode
+      ? const Color(0xFFFF3D9A)
+      : const Color(0xFFA855F7);
 
-  Color get _modeAccentDeep =>
-      _controller.isRizzMode ? const Color(0xFFB71968) : const Color(0xFF5B21B6);
+  Color get _modeAccentDeep => _controller.isRizzMode
+      ? const Color(0xFFB71968)
+      : const Color(0xFF5B21B6);
 
   Future<void> _pickImage() async {
     final l10n = AppLocalizations.of(context);
@@ -114,8 +145,9 @@ class _HomePageWidgetState extends State<HomePageWidget> {
     final l10n = AppLocalizations.of(context);
     try {
       final lostData = await _picker.retrieveLostData();
-      if (lostData.isEmpty) return;
-      await _loadPickedImage(lostData.files?.first);
+      final files = lostData.files;
+      if (lostData.isEmpty || files == null || files.isEmpty) return;
+      await _loadPickedImage(files.first);
     } catch (e) {
       if (kDebugMode) debugPrint('_HomePageWidgetState._recoverLostImage: $e');
       _showError(l10n.imageRecoverError);
@@ -143,23 +175,92 @@ class _HomePageWidgetState extends State<HomePageWidget> {
 
   String _buildFallbackResponse(String persona, String language) {
     final style = persona.isEmpty ? 'your chosen persona' : persona;
-
-    if (_controller.isRizzMode) {
-      return switch (language) {
-        'pt-PT' => 'No estilo de $style: essa energia entra na sala antes de você. Carisma de protagonista e zero necessidade de apresentação.',
-        'pt-BR' => 'No estilo de $style: essa energia chega antes de você. Carisma de protagonista e nem precisa de apresentação.',
-        'es' => 'Al estilo de $style: esa energía entra en la sala antes que tú. Carisma de protagonista y sin necesidad de presentación.',
-        'fr' => 'Dans le style de $style : cette énergie entre dans la pièce avant vous. Un charisme de premier rôle, sans présentation nécessaire.',
-        _ => 'In the style of $style: that energy enters the room before you do. Main-character charm, with no introduction required.',
-      };
-    }
-
+    final rizz = _controller.isRizzMode;
     return switch (language) {
-      'pt-PT' => 'No estilo de $style: foi ousado, confuso e impossível de ignorar. A confiança está lá; agora falta calibrar a entrega.',
-      'pt-BR' => 'No estilo de $style: foi ousado, confuso e impossível de ignorar. A confiança está aí; agora só falta ajustar a entrega.',
-      'es' => 'Al estilo de $style: fue atrevido, confuso e imposible de ignorar. La confianza está ahí; ahora falta ajustar a entrega.',
-      'fr' => "Dans le style de $style : c'était audacieux, confus et impossible à ignorer. La confiance est là ; il faut maintenant soigner la livraison.",
-      _ => 'In the style of $style: bold, confusing, and impossible to ignore. The confidence is there; now the delivery needs a little calibration.',
+      'pt-PT' =>
+        rizz
+            ? 'Ao estilo de $style: essa energia entra na sala antes de ti. Carisma de protagonista, sem precisar de apresentação.'
+            : 'Ao estilo de $style: foi ousado, confuso e impossível de ignorar. A confiança está lá; falta afinar a entrega.',
+      'pt-BR' =>
+        rizz
+            ? 'No estilo de $style: essa energia chega antes de você. Carisma de protagonista, sem precisar de apresentação.'
+            : 'No estilo de $style: foi ousado, confuso e impossível de ignorar. A confiança está aí; falta ajustar a entrega.',
+      'es' =>
+        rizz
+            ? 'Al estilo de $style: esa energía entra antes que tú. Carisma de protagonista, sin necesidad de presentación.'
+            : 'Al estilo de $style: fue atrevido, confuso e imposible de ignorar. Hay confianza; ahora toca pulir la entrega.',
+      'fr' =>
+        rizz
+            ? 'Dans le style de $style : cette énergie entre avant vous. Un charisme de premier rôle, sans présentation nécessaire.'
+            : 'Dans le style de $style : c’était audacieux, confus et impossible à ignorer. La confiance est là ; soignez la livraison.',
+      'de' =>
+        rizz
+            ? 'Im Stil von $style: Diese Ausstrahlung kommt vor dir in den Raum. Hauptrollen-Charme, ganz ohne Vorstellung.'
+            : 'Im Stil von $style: mutig, verwirrend und nicht zu übersehen. Das Selbstvertrauen stimmt; jetzt noch der Feinschliff.',
+      'it' =>
+        rizz
+            ? 'Nello stile di $style: questa energia entra prima di te. Fascino da protagonista, senza bisogno di presentazioni.'
+            : 'Nello stile di $style: audace, confuso e impossibile da ignorare. La sicurezza c’è; ora va perfezionata la consegna.',
+      'ru' =>
+        rizz
+            ? 'В стиле $style: эта энергия входит в комнату раньше вас. Харизма главного героя — представляться не нужно.'
+            : 'В стиле $style: смело, странно и невозможно забыть. Уверенность есть; осталось отточить подачу.',
+      'zh' =>
+        rizz
+            ? '以$style的风格：你的气场先一步走进房间，主角魅力十足，根本不用自我介绍。'
+            : '以$style的风格：大胆、迷惑又让人无法忽视。自信有了，接下来把表现打磨一下。',
+      'ja' =>
+        rizz
+            ? '$style風に言えば、その存在感はあなたより先に部屋へ入る。主役級の魅力で、自己紹介はいらない。'
+            : '$style風に言えば、大胆で少し謎めいていて、目が離せない。自信は十分、あとは見せ方を磨こう。',
+      'ko' =>
+        rizz
+            ? '$style 스타일로 말하자면, 그 분위기는 당신보다 먼저 방에 들어와요. 주인공 같은 매력이라 소개도 필요 없죠.'
+            : '$style 스타일로 말하자면, 대담하고 묘해서 잊을 수 없어요. 자신감은 충분하니 이제 표현을 다듬어 봐요.',
+      'ar' =>
+        rizz
+            ? 'بأسلوب $style: تدخل هذه الطاقة الغرفة قبلك. جاذبية البطل، ولا حاجة إلى تقديم نفسك.'
+            : 'بأسلوب $style: جريء ومربك ولا يمكن تجاهله. الثقة موجودة؛ بقي تحسين طريقة التقديم.',
+      'hi' =>
+        rizz
+            ? '$style के अंदाज़ में: आपकी ऊर्जा कमरे में आपसे पहले पहुँचती है। मुख्य किरदार वाला आकर्षण, परिचय की ज़रूरत नहीं।'
+            : '$style के अंदाज़ में: साहसी, थोड़ा उलझा हुआ और नज़रअंदाज़ करना मुश्किल। आत्मविश्वास है; अब अंदाज़ निखारें।',
+      'tr' =>
+        rizz
+            ? '$style tarzında: enerjin odaya senden önce giriyor. Başrol karizması; tanışmaya bile gerek yok.'
+            : '$style tarzında: cesur, kafa karıştırıcı ve unutulmaz. Özgüven tamam; şimdi sunumu biraz parlat.',
+      'vi' =>
+        rizz
+            ? 'Theo phong cách $style: năng lượng của bạn bước vào phòng trước cả bạn. Sức hút nhân vật chính, chẳng cần giới thiệu.'
+            : 'Theo phong cách $style: táo bạo, khó đoán và không thể ngó lơ. Tự tin có thừa; giờ hãy trau chuốt cách thể hiện.',
+      'id' =>
+        rizz
+            ? 'Gaya $style: energimu masuk ruangan lebih dulu. Pesona tokoh utama, tak perlu perkenalan.'
+            : 'Gaya $style: berani, membingungkan, dan sulit diabaikan. Percaya diri sudah; tinggal poles penyampaiannya.',
+      'th' =>
+        rizz
+            ? 'สไตล์ $style: พลังของคุณเดินเข้าห้องมาก่อนตัวคุณอีก เสน่ห์ตัวเอก ไม่ต้องแนะนำตัวเลย'
+            : 'สไตล์ $style: กล้า แปลก และเมินไม่ลง ความมั่นใจมีแล้ว เหลือแค่ปรับวิธีนำเสนอ',
+      'pl' =>
+        rizz
+            ? 'W stylu $style: ta energia wchodzi do pokoju przed tobą. Urok głównej postaci, bez żadnego przedstawiania.'
+            : 'W stylu $style: odważnie, dziwnie i nie do przeoczenia. Pewność siebie jest; dopracuj jeszcze sposób podania.',
+      'nl' =>
+        rizz
+            ? 'In de stijl van $style: die energie komt eerder de kamer binnen dan jij. Hoofdrol-charme, zonder introductie.'
+            : 'In de stijl van $style: gedurfd, verwarrend en niet te negeren. Het zelfvertrouwen is er; nu de uitvoering nog.',
+      'el' =>
+        rizz
+            ? 'Στο ύφος του $style: αυτή η ενέργεια μπαίνει στο δωμάτιο πριν από εσένα. Γοητεία πρωταγωνιστή, χωρίς συστάσεις.'
+            : 'Στο ύφος του $style: τολμηρό, μπερδεμένο και αδύνατο να αγνοηθεί. Η αυτοπεποίθηση υπάρχει· μένει η τελειοποίηση.',
+      'bn' =>
+        rizz
+            ? '$style-এর ভঙ্গিতে: এই এনার্জি আপনার আগেই ঘরে ঢোকে। নায়কোচিত আকর্ষণ—পরিচয়ের দরকার নেই।'
+            : '$style-এর ভঙ্গিতে: সাহসী, একটু বিভ্রান্তিকর, তবু উপেক্ষা করা যায় না। আত্মবিশ্বাস আছে; এবার উপস্থাপনাটা শান দিন।',
+      _ =>
+        rizz
+            ? 'In the style of $style: that energy enters the room before you do. Main-character charm, with no introduction required.'
+            : 'In the style of $style: bold, confusing, and impossible to ignore. The confidence is there; now the delivery needs a little calibration.',
     };
   }
 
@@ -304,10 +405,7 @@ class _HomePageWidgetState extends State<HomePageWidget> {
                       gradient: RadialGradient(
                         center: const Alignment(0.8, -0.9),
                         radius: 1.35,
-                        colors: [
-                          _modeAccent.withAlpha(55),
-                          Colors.black,
-                        ],
+                        colors: [_modeAccent.withAlpha(55), Colors.black],
                       ),
                     ),
                     child: Center(
@@ -340,10 +438,11 @@ class _HomePageWidgetState extends State<HomePageWidget> {
                                 Text(
                                   l10n.tagline,
                                   textAlign: TextAlign.center,
-                                  style: theme.textTheme.headlineSmall?.copyWith(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w700,
-                                  ),
+                                  style: theme.textTheme.headlineSmall
+                                      ?.copyWith(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w700,
+                                      ),
                                 ),
                                 SizedBox(height: gapXS / 2),
                                 Text(
@@ -372,52 +471,70 @@ class _HomePageWidgetState extends State<HomePageWidget> {
                                         ButtonSegment(
                                           value: false,
                                           label: Text(l10n.roast),
-                                          icon: const Icon(MyFlutterApp.skullCrossbones),
+                                          icon: const Icon(
+                                            MyFlutterApp.skullCrossbones,
+                                          ),
                                         ),
                                         ButtonSegment(
                                           value: true,
                                           label: Text(l10n.rizz),
-                                          icon: const Icon(MyFlutterApp.emoSunglasses),
+                                          icon: const Icon(
+                                            MyFlutterApp.emoSunglasses,
+                                          ),
                                         ),
                                       ],
                                       selected: {_controller.isRizzMode},
-                                      onSelectionChanged: (value) => _controller.setRizzMode(value.first),
+                                      onSelectionChanged: (value) =>
+                                          _controller.setRizzMode(value.first),
                                       style: ButtonStyle(
-                                        backgroundColor: WidgetStateProperty.resolveWith(
-                                          (states) => states.contains(WidgetState.selected)
-                                              ? _modeAccentDeep
-                                              : Colors.white10,
-                                        ),
+                                        backgroundColor:
+                                            WidgetStateProperty.resolveWith(
+                                              (states) =>
+                                                  states.contains(
+                                                    WidgetState.selected,
+                                                  )
+                                                  ? _modeAccentDeep
+                                                  : Colors.white10,
+                                            ),
                                       ),
                                     ),
                                     SizedBox(height: gapS),
-                                    DropdownButtonFormField<String?>(
-                                      initialValue: _controller.selectedLanguageCode,
+                                    DropdownButtonFormField<String>(
+                                      initialValue:
+                                          _controller.selectedLanguageCode ??
+                                          'auto',
                                       isExpanded: true,
-                                      style: const TextStyle(color: Colors.white),
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                      ),
                                       dropdownColor: const Color(0xFF24242A),
                                       decoration: InputDecoration(
                                         labelText: l10n.language,
-                                        prefixIcon: const Icon(Icons.language_rounded),
+                                        prefixIcon: const Icon(
+                                          Icons.language_rounded,
+                                        ),
                                         border: roundedBorder,
                                         enabledBorder: roundedBorder,
                                         focusedBorder: focusedBorder,
                                       ),
                                       items: [
-                                        DropdownMenuItem<String?>(
-                                          value: null,
+                                        DropdownMenuItem<String>(
+                                          value: 'auto',
                                           child: Text(l10n.autoFromPersona),
                                         ),
                                         ..._languageCodes.map(
-                                          (code) => DropdownMenuItem<String?>(
+                                          (code) => DropdownMenuItem<String>(
                                             value: code,
-                                            child: Text(_languageName(code, l10n)),
+                                            child: Text(
+                                              _languageName(code, l10n),
+                                            ),
                                           ),
                                         ),
                                       ],
                                       onChanged: (value) {
-                                        _controller.setLanguage(value);
-                                        _personaController.text = _controller.defaultCelebrity;
+                                        _controller.setLanguage(
+                                          value == 'auto' ? null : value,
+                                        );
                                       },
                                     ),
                                     SizedBox(height: gapXS),
@@ -427,22 +544,48 @@ class _HomePageWidgetState extends State<HomePageWidget> {
                                       enableSearch: true,
                                       expandedInsets: EdgeInsets.zero,
                                       label: Text(l10n.persona),
-                                      hintText: _controller.isRizzMode ? 'José Mourinho' : 'Gordon Ramsay',
-                                      leadingIcon: const Icon(Icons.face_retouching_natural_outlined, color: Colors.white60),
-                                      textStyle: const TextStyle(color: Colors.white),
-                                      menuStyle: MenuStyle(backgroundColor: WidgetStateProperty.all(const Color(0xFF24242A))),
-                                      inputDecorationTheme: InputDecorationTheme(
-                                        filled: true,
-                                        fillColor: Colors.white10,
-                                        border: roundedBorder,
-                                        enabledBorder: roundedBorder,
-                                        focusedBorder: focusedBorder,
+                                      hintText: _controller.isRizzMode
+                                          ? 'José Mourinho'
+                                          : 'Gordon Ramsay',
+                                      leadingIcon: const Icon(
+                                        Icons.face_retouching_natural_outlined,
+                                        color: Colors.white60,
                                       ),
-                                      dropdownMenuEntries: _controller.currentCelebrities
-                                          .map((name) => DropdownMenuEntry(value: name, label: name, style: MenuItemButton.styleFrom(foregroundColor: Colors.white)))
+                                      textStyle: const TextStyle(
+                                        color: Colors.white,
+                                      ),
+                                      menuStyle: MenuStyle(
+                                        backgroundColor:
+                                            WidgetStateProperty.all(
+                                              const Color(0xFF24242A),
+                                            ),
+                                      ),
+                                      inputDecorationTheme:
+                                          InputDecorationTheme(
+                                            filled: true,
+                                            fillColor: Colors.white10,
+                                            border: roundedBorder,
+                                            enabledBorder: roundedBorder,
+                                            focusedBorder: focusedBorder,
+                                          ),
+                                      dropdownMenuEntries: _controller
+                                          .currentCelebrities
+                                          .map(
+                                            (name) => DropdownMenuEntry(
+                                              value: name,
+                                              label: name,
+                                              style: MenuItemButton.styleFrom(
+                                                foregroundColor: Colors.white,
+                                              ),
+                                            ),
+                                          )
                                           .toList(),
                                       onSelected: (val) {
-                                        if (val != null) setState(() => _personaController.text = val);
+                                        if (val != null) {
+                                          setState(
+                                            () => _personaController.text = val,
+                                          );
+                                        }
                                       },
                                     ),
                                     if (hasPhoto) ...[
@@ -462,8 +605,14 @@ class _HomePageWidgetState extends State<HomePageWidget> {
                                       width: double.infinity,
                                       child: OutlinedButton.icon(
                                         onPressed: _pickImage,
-                                        icon: const Icon(Icons.add_a_photo_outlined),
-                                        label: Text(hasPhoto ? l10n.changePhoto : l10n.choosePhoto),
+                                        icon: const Icon(
+                                          Icons.add_a_photo_outlined,
+                                        ),
+                                        label: Text(
+                                          hasPhoto
+                                              ? l10n.changePhoto
+                                              : l10n.choosePhoto,
+                                        ),
                                         style: OutlinedButton.styleFrom(
                                           foregroundColor: _modeAccent,
                                           side: BorderSide(color: _modeAccent),
@@ -474,28 +623,55 @@ class _HomePageWidgetState extends State<HomePageWidget> {
                                     SizedBox(height: gapXS),
                                     if (_isOffline)
                                       Padding(
-                                        padding: const EdgeInsets.only(bottom: 8),
+                                        padding: const EdgeInsets.only(
+                                          bottom: 8,
+                                        ),
                                         child: Text(
                                           l10n.offlineAviso,
                                           textAlign: TextAlign.center,
-                                          style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+                                          style: const TextStyle(
+                                            color: Colors.orangeAccent,
+                                            fontSize: 12,
+                                          ),
                                         ),
                                       ),
                                     SizedBox(
                                       width: double.infinity,
                                       child: FilledButton.icon(
-                                        onPressed: _controller.isLoading || _controller.isRewardLoading || _isOffline ? null : _submit,
-                                        icon: _controller.isLoading || _controller.isRewardLoading
-                                            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                                        onPressed:
+                                            _controller.isLoading ||
+                                                _controller.isRewardLoading ||
+                                                _isOffline
+                                            ? null
+                                            : _submit,
+                                        icon:
+                                            _controller.isLoading ||
+                                                _controller.isRewardLoading
+                                            ? const SizedBox(
+                                                width: 18,
+                                                height: 18,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                      strokeWidth: 2,
+                                                      color: Colors.white,
+                                                    ),
+                                              )
                                             : Icon(
                                                 _controller.credits == 0
-                                                    ? Icons.card_giftcard_outlined
-                                                    : (_controller.isRizzMode ? MyFlutterApp.emoSunglasses : MyFlutterApp.skullCrossbones),
+                                                    ? Icons
+                                                          .card_giftcard_outlined
+                                                    : (_controller.isRizzMode
+                                                          ? MyFlutterApp
+                                                                .emoSunglasses
+                                                          : MyFlutterApp
+                                                                .skullCrossbones),
                                               ),
                                         label: Text(
                                           _controller.credits == 0
                                               ? l10n.watchAdToUnlock
-                                              : (_controller.isRizzMode ? l10n.rizzMeUp : l10n.roastMeDown),
+                                              : (_controller.isRizzMode
+                                                    ? l10n.rizzMeUp
+                                                    : l10n.roastMeDown),
                                         ),
                                         style: FilledButton.styleFrom(
                                           minimumSize: Size.fromHeight(submitH),
@@ -513,43 +689,76 @@ class _HomePageWidgetState extends State<HomePageWidget> {
                                     context: context,
                                     builder: (context) => AlertDialog(
                                       backgroundColor: const Color(0xFF141418),
-                                      title: Text(l10n.privacyPolicy, style: const TextStyle(color: Colors.white)),
+                                      title: Text(
+                                        l10n.privacyPolicy,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                        ),
+                                      ),
                                       content: SingleChildScrollView(
                                         child: Column(
                                           mainAxisSize: MainAxisSize.min,
-                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
                                           children: [
-                                            const Text(
-                                              "RoastNRizz respects your privacy. We process photos only to generate a temporary roast or rizz. "
-                                              "Images are sent to our secure API and are not stored permanently.",
-                                              style: TextStyle(color: Colors.white70),
+                                            Text(
+                                              l10n.privacyPolicyBody,
+                                              style: const TextStyle(
+                                                color: Colors.white70,
+                                              ),
                                             ),
                                             const SizedBox(height: 16),
-                                            const Text(
-                                              "For the full policy, visit:",
-                                              style: TextStyle(color: Colors.white70, fontWeight: FontWeight.bold),
+                                            Text(
+                                              l10n.privacyPolicyLinkIntro,
+                                              style: const TextStyle(
+                                                color: Colors.white70,
+                                                fontWeight: FontWeight.bold,
+                                              ),
                                             ),
                                             const SizedBox(height: 4),
                                             InkWell(
                                               onTap: () async {
-                                                final uri = Uri.parse(AppConfig.privacyPolicyUrl);
+                                                final uri = Uri.parse(
+                                                  AppConfig.privacyPolicyUrl,
+                                                );
                                                 if (await canLaunchUrl(uri)) {
-                                                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                                                  await launchUrl(
+                                                    uri,
+                                                    mode: LaunchMode
+                                                        .externalApplication,
+                                                  );
                                                 }
                                               },
                                               child: Text(
                                                 AppConfig.privacyPolicyUrl,
-                                                style: TextStyle(color: _modeAccent, decoration: TextDecoration.underline),
+                                                style: TextStyle(
+                                                  color: _modeAccent,
+                                                  decoration:
+                                                      TextDecoration.underline,
+                                                ),
                                               ),
                                             ),
                                           ],
                                         ),
                                       ),
-                                      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text("OK"))],
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () =>
+                                              Navigator.pop(context),
+                                          child: Text(l10n.ok),
+                                        ),
+                                      ],
                                     ),
                                   );
                                 },
-                                child: Text(l10n.privacyPolicy, style: const TextStyle(color: Colors.white38, fontSize: 12, decoration: TextDecoration.underline)),
+                                child: Text(
+                                  l10n.privacyPolicy,
+                                  style: const TextStyle(
+                                    color: Colors.white38,
+                                    fontSize: 12,
+                                    decoration: TextDecoration.underline,
+                                  ),
+                                ),
                               ),
                             ],
                           ),
@@ -575,13 +784,17 @@ class _AnimatedLogo extends StatefulWidget {
   State<_AnimatedLogo> createState() => _AnimatedLogoState();
 }
 
-class _AnimatedLogoState extends State<_AnimatedLogo> with SingleTickerProviderStateMixin {
+class _AnimatedLogoState extends State<_AnimatedLogo>
+    with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
 
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(vsync: this, duration: const Duration(seconds: 3))..repeat();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 3),
+    )..repeat();
   }
 
   @override
@@ -629,7 +842,10 @@ class _AnimatedLogoState extends State<_AnimatedLogo> with SingleTickerProviderS
                   animation: _controller,
                   builder: (context, _) {
                     return Transform.translate(
-                      offset: Offset(-widget.size + (widget.size * 3 * _controller.value), 0),
+                      offset: Offset(
+                        -widget.size + (widget.size * 3 * _controller.value),
+                        0,
+                      ),
                       child: Transform.rotate(
                         angle: 0.5,
                         child: Container(

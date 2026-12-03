@@ -1,6 +1,12 @@
 # This file configures the static analysis as described in the
 # http://dart.dev/guides/language/analysis-options page.
 
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+    - android/**
 linter:
   rules:
     - always_use_package_imports

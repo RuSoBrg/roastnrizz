@@ -48,7 +48,10 @@ cd workers && wrangler dev
 flutter run
 ```
 
-Na app: Clique "Assistir a anúncio recompensado" → Deve ganhar 3 créditos
+Em debug/profile, a app usa um anúncio simulado e adiciona créditos apenas ao
+armazenamento local. Esse fluxo não testa SSV nem altera créditos de produção.
+Para validar SSV, use uma build release num dispositivo com anúncios de teste
+configurados no AdMob e confirme o callback e o saldo no Worker.
 
 ---
 

@@ -4,9 +4,11 @@ import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_localizations/flutter_localizations.dart'
+    hide GlobalMaterialLocalizations, GlobalCupertinoLocalizations;
 import 'package:google_mobile_ads/google_mobile_ads.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'package:roast_n_rizz/config/app_config.dart';
 import 'package:roast_n_rizz/l10n/app_localizations.dart';
@@ -16,17 +18,19 @@ import 'package:roast_n_rizz/pages/homePage/home_page_widget.dart';
 Future<void> main() async {
   try {
     WidgetsFlutterBinding.ensureInitialized();
-    
+
     // Initialize Firebase
     try {
       await Firebase.initializeApp();
-      
+
       // Initialize App Check for security
       await FirebaseAppCheck.instance.activate(
-        providerAndroid: kDebugMode ? const AndroidDebugProvider() : const AndroidPlayIntegrityProvider(),
+        providerAndroid: kDebugMode
+            ? const AndroidDebugProvider()
+            : const AndroidPlayIntegrityProvider(),
         providerApple: const AppleDeviceCheckProvider(),
       );
-      
+
       // Pass all uncaught "fatal" errors from the framework to Crashlytics
       FlutterError.onError = (errorDetails) {
         FirebaseCrashlytics.instance.recordFlutterFatalError(errorDetails);
@@ -41,7 +45,7 @@ Future<void> main() async {
     }
 
     await AppConfig.loadEnv();
-    
+
     // Initialize AdMob
     try {
       await MobileAds.instance.initialize();
@@ -52,7 +56,11 @@ Future<void> main() async {
     runApp(const RoastNRizzApp());
   } catch (e, stack) {
     if (kDebugMode) debugPrint("Critical startup error: $e\n$stack");
-    runApp(MaterialApp(home: Scaffold(body: Center(child: Text("Error: $e")))));
+    runApp(
+      MaterialApp(
+        home: Scaffold(body: Center(child: Text("Error: $e"))),
+      ),
+    );
   }
 }
 
@@ -75,13 +83,16 @@ class RoastNRizzApp extends StatelessWidget {
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
           seedColor: const Color(0xFFB23AE8),
-          brightness: Brightness.dark, 
+          brightness: Brightness.dark,
         ),
-        scaffoldBackgroundColor: Colors.black, 
+        scaffoldBackgroundColor: Colors.black,
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
-          fillColor: Colors.white10, 
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          fillColor: Colors.white10,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 16,
+          ),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(16),
             borderSide: const BorderSide(color: Color(0x14000000)),

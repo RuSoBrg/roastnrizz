@@ -27,10 +27,12 @@
 -dontwarn com.google.android.play.core.**
 -dontwarn io.flutter.embedding.engine.deferredcomponents.**
 
-# General safety
--dontnote **
--dontwarn **
--ignorewarnings
+# Keep Chromium / WebView and optional AndroidX references clean without hiding real missing classes
+-dontwarn android.webkit.**
+-dontwarn org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement
+-dontwarn javax.annotation.**
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn org.jspecify.annotations.**
 
 # Enable aggressive resource shrinking compatibility
 -keepattributes SourceFile,LineNumberTable,Signature,EnclosingMethod,InnerClasses,AnnotationDefault,*Annotation*

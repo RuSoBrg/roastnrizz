@@ -6,33 +6,40 @@ From `workers/`:
 
 ```powershell
 npm install
+npm test
 npx wrangler login
+npx wrangler d1 execute roastdb --remote --file migrations/0002_idempotency_rewards.sql
 npx wrangler secret put AZURE_ENDPOINT
 npx wrangler secret put AZURE_DEPLOYMENT
 npx wrangler secret put AZURE_API_KEY
 npm run deploy
 ```
 
-The Worker uses the `KV_CREDITS` binding for daily balances and rewarded-ad
-transaction keys. Configure the AdMob rewarded-ad server-side verification
-callback as:
+The Worker uses `KV_CREDITS` for cached public keys and request limits, and D1
+for credits, generation idempotency, and unique reward transaction records.
+The Wrangler config requires Firebase project number, project ID, and the
+Android Firebase App ID; all three are public identifiers, not secrets. App
+Check and Firebase Auth verification are enforced by the Worker.
+
+Configure the AdMob rewarded-ad server-side verification callback as:
 
 ```text
 https://roast-rizz-api.rusobrg.workers.dev/ssv
 ```
 
 The callback must be configured in AdMob before production rewards are
-enabled. The Flutter app sends its local UUID as the ad `custom_data` value;
-the Worker verifies the AdMob signature before adding three credits.
+enabled. The Flutter app sends the Firebase user ID as signed `custom_data`.
+Only a valid AdMob signature can add three credits, and repeated transaction
+IDs are ignored atomically. Do not expose a client-callable reward claim route.
 
-Use the deployed `/roast` URL in Flutter through a build-time define:
+Use the deployed Worker base URL in Flutter through a build-time define:
 
 ```powershell
-flutter run --dart-define=CLOUDFLARE_WORKER_URL=https://roast-rizz-api.rusobrg.workers.dev/roast
+flutter run --dart-define=CLOUDFLARE_WORKER_URL=https://roast-rizz-api.rusobrg.workers.dev
 ```
 
-Never commit Azure secrets. The public Worker should have rate limiting and an
-abuse-control strategy before paid traffic is enabled.
+Never commit Azure secrets. The Worker applies per-IP and per-user limits; enable Cloudflare rate-limiting
+rules and monitoring before paid traffic is enabled.
 
 ## Android debug build
 
@@ -65,4 +72,7 @@ product identity before publishing; it is currently a development-style id.
 - The Worker endpoint responds with `{ "result": "..." }` for a valid request.
 - AdMob SSV is configured for the deployed `/ssv` callback.
 - The `KV_CREDITS` binding points to the production credits namespace.
+- The D1 idempotency/reward migration has been applied without changing balances.
+- Firebase Auth and App Check reject missing, expired, or invalid tokens.
 - Rate limiting and monitoring are enabled for public or paid traffic.
+- Reward credits are added once per verified AdMob transaction only.

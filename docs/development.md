@@ -28,7 +28,7 @@ The default Worker URL is defined in `lib/config/app_config.dart`. Override it
 for a local or staging Worker without editing source code:
 
 ```powershell
-flutter run --dart-define=CLOUDFLARE_WORKER_URL=https://example.workers.dev/roast
+flutter run --dart-define=CLOUDFLARE_WORKER_URL=https://example.workers.dev
 ```
 
 ## Code ownership

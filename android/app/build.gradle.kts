@@ -72,8 +72,12 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
+    androidResources {
+        localeFilters += listOf(
+            "en", "pt", "pt-rPT", "pt-rBR", "es", "fr", "de", "it", "ru",
+            "zh", "ja", "ko", "ar", "hi", "tr", "vi", "id", "th", "pl", "nl",
+            "el", "bn"
+        )
     }
 
     defaultConfig {
@@ -83,7 +87,6 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         multiDexEnabled = true
-        resConfigs("en", "pt", "pt-rPT", "pt-rBR", "es", "fr", "de", "it", "ru", "zh", "ja", "ko", "ar", "hi", "tr", "vi", "id", "th", "pl", "nl", "el", "bn")
         manifestPlaceholders["ADMOB_APP_ID"] =
             dotEnv["ADMOB_APP_ID_ANDROID"] ?: "ca-app-pub-3940256099942544~3347511713" // Use test ID as fallback
     }
@@ -111,6 +114,12 @@ dependencies {
 
 flutter {
     source = "../.."
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
 }
 
 if (gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) } &&

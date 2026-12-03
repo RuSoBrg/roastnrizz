@@ -1,232 +1,317 @@
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Firebase-AppCheck",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Firebase-AppCheck, Idempotency-Key",
 };
 
+const MAX_REQUEST_BYTES = 9 * 1024 * 1024;
+const MAX_IMAGE_BASE64_LENGTH = 8 * 1024 * 1024;
+const SUPPORTED_LANGUAGES = new Set([
+  "en", "pt-PT", "pt-BR", "es", "fr", "de", "it", "ru", "zh", "ja",
+  "ko", "ar", "hi", "tr", "vi", "id", "th", "pl", "nl", "el", "bn",
+]);
+
 export default {
-  /**
-   * Main fetch handler for the Cloudflare Worker.
-   */
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // 1. Static and Preflight routes
-    if (request.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
-    if (url.pathname === "/app-ads.txt") {
-      return new Response("google.com, pub-7026654571602193, DIRECT, f08c47fec0942fa0", { headers: { "Content-Type": "text/plain" } });
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: corsHeaders });
     }
-
-    // 2. AdMob SSV (Criptographically validated)
-    const isSsvPath = url.pathname === "/ssv" || url.pathname === "/callback";
-    if ((request.method === "GET" || request.method === "POST") && isSsvPath) {
+    if (url.pathname === "/app-ads.txt" && request.method === "GET") {
+      return new Response(
+        "google.com, pub-7026654571602193, DIRECT, f08c47fec0942fa0",
+        { headers: { "Content-Type": "text/plain; charset=utf-8" } },
+      );
+    }
+    if ((url.pathname === "/ssv" || url.pathname === "/callback") &&
+        (request.method === "GET" || request.method === "POST")) {
       return await handleAdMobSsv(request, env);
     }
 
-    // 3. Security and Auth required for other routes
-    const clientIp = request.headers.get("cf-connecting-ip") || "unknown";
-    const securityResponse = await runSecurityChecks(request, env, clientIp);
-    if (securityResponse) return securityResponse;
+    const isSync = url.pathname === "/sync-credits" && request.method === "GET";
+    const isGenerate = url.pathname === "/" && request.method === "POST";
+    if (!isSync && !isGenerate) {
+      return jsonResponse({ error: "NOT_FOUND" }, 404);
+    }
 
     const uid = await authenticateUser(request, env);
     if (!uid) {
-      return new Response(JSON.stringify({ error: "UNAUTHORIZED", message: "Invalid or expired authentication token" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json", ...corsHeaders }
-      });
+      return jsonResponse({ error: "UNAUTHORIZED", message: "Invalid or expired authentication token" }, 401);
     }
 
-    // 4. Authenticated API Routes
-    if (request.method === "GET" && url.pathname === "/sync-credits") {
+    const appCheckToken = request.headers.get("X-Firebase-AppCheck");
+    if (!appCheckToken || !(await verifyFirebaseAppCheck(appCheckToken, env))) {
+      return jsonResponse({ error: "APP_CHECK_REQUIRED" }, 401);
+    }
+
+    if (isSync) {
       return await handleSyncCredits(request, env, uid);
     }
-    if (request.method === "POST") {
-      if (url.pathname === "/") return await handleAppRequest(request, env, clientIp, uid);
-      if (url.pathname === "/claim-reward") return await handleClaimReward(request, env, uid);
-    }
-
-    return new Response(JSON.stringify({ error: "Method not allowed" }), {
-      status: 405,
-      headers: { "Content-Type": "application/json", ...corsHeaders }
-    });
+    return await handleAppRequest(request, env, uid);
   }
 };
 
-/**
- * Applies rate limiting per IP address (25 requests/day).
- * Firebase Auth JWT is the primary authentication gate.
- */
-async function runSecurityChecks(request, env, clientIp) {
-  const count = Number.parseInt(await env.KV_CREDITS.get(`rate_${clientIp}`) || "0", 10);
-  if (count > 100) {
-    console.warn("Rate limit hit for IP:", clientIp, "count:", count);
-    return new Response(JSON.stringify({ error: "Too Many Requests" }), {
-      status: 429,
-      headers: { "Content-Type": "application/json", ...corsHeaders }
-    });
-  }
-  return null;
+function jsonResponse(payload, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...corsHeaders },
+  });
 }
 
-/**
- * Authenticates user using Firebase Auth JWT.
- */
 async function authenticateUser(request, env) {
   const authHeader = request.headers.get("Authorization");
   if (!authHeader?.startsWith("Bearer ")) return null;
-  const token = authHeader.split(" ")[1];
+  const token = authHeader.slice("Bearer ".length).trim();
+  if (!token || token.length > 8192) return null;
   return await verifyFirebaseAuth(token, env);
 }
 
-/**
- * Handles main app functionality with atomic credit consumption and full AI prompt.
- */
-async function handleAppRequest(request, env, clientIp, uid) {
+async function readJsonBody(request) {
+  const contentType = request.headers.get("Content-Type") || "";
+  if (!/^application\/json(?:\s*;|$)/i.test(contentType)) {
+    return { error: jsonResponse({ error: "UNSUPPORTED_MEDIA_TYPE" }, 415) };
+  }
+  const contentLength = request.headers.get("Content-Length");
+  if (contentLength && (!/^\d+$/.test(contentLength) || Number(contentLength) > MAX_REQUEST_BYTES)) {
+    return { error: jsonResponse({ error: "REQUEST_TOO_LARGE" }, 413) };
+  }
+  if (!request.body) return { error: jsonResponse({ error: "INVALID_JSON" }, 400) };
+
   try {
-    const data = await request.json();
-    const { persona, isRizz, language, photoBase64 } = data;
+    const text = await readBodyText(request, MAX_REQUEST_BYTES);
+    if (text === null) return { error: jsonResponse({ error: "REQUEST_TOO_LARGE" }, 413) };
+    return { data: JSON.parse(text) };
+  } catch {
+    return { error: jsonResponse({ error: "INVALID_JSON" }, 400) };
+  }
+}
 
-    if (!photoBase64 || photoBase64.length > 5000000) {
-      return new Response(JSON.stringify({ error: "IMAGE_TOO_LARGE", message: "Image exceeds 5MB limit" }), {
-        status: 413,
-        headers: { "Content-Type": "application/json", ...corsHeaders }
-      });
+async function readBodyText(request, maxBytes) {
+  const reader = request.body?.getReader();
+  if (!reader) return "";
+  const chunks = [];
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    totalBytes += value.byteLength;
+    if (totalBytes > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+async function finishRequest(env, requestId, payload, status) {
+  const body = JSON.stringify(payload);
+  await env.DB.prepare(`
+    UPDATE api_requests
+    SET status = 'complete', response_status = ?2, response_json = ?3
+    WHERE request_id = ?1
+  `).bind(requestId, status, body).run();
+  return jsonResponse(payload, status);
+}
+
+async function handleAppRequest(request, env, uid) {
+  const parsed = await readJsonBody(request);
+  if (parsed.error) return parsed.error;
+  const { persona, isRizz, language, photoBase64 } = parsed.data ?? {};
+
+  if (typeof persona !== "string" || persona.trim().length === 0 || persona.length > 80) {
+    return jsonResponse({ error: "INVALID_PERSONA" }, 400);
+  }
+  if (typeof isRizz !== "boolean" || !SUPPORTED_LANGUAGES.has(language)) {
+    return jsonResponse({ error: "INVALID_OPTIONS" }, 400);
+  }
+  if (typeof photoBase64 !== "string" || photoBase64.length === 0 ||
+      photoBase64.length > MAX_IMAGE_BASE64_LENGTH ||
+      photoBase64.length % 4 !== 0 ||
+      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(photoBase64)) {
+    return jsonResponse({ error: "INVALID_IMAGE" }, 400);
+  }
+
+  const requestId = request.headers.get("Idempotency-Key");
+  if (!requestId || !/^[A-Za-z0-9_-]{16,128}$/.test(requestId)) {
+    return jsonResponse({ error: "IDEMPOTENCY_KEY_REQUIRED" }, 400);
+  }
+
+  let creditConsumed = false;
+  try {
+    const existing = await env.DB.prepare(`
+      SELECT user_id, status, response_status, response_json
+      FROM api_requests WHERE request_id = ?1
+    `).bind(requestId).all();
+    if (existing.results?.length) {
+      const record = existing.results[0];
+      if (record.user_id !== uid) return jsonResponse({ error: "IDEMPOTENCY_KEY_CONFLICT" }, 409);
+      if (record.status === "complete" && record.response_json) {
+        return new Response(record.response_json, {
+          status: record.response_status,
+          headers: { "Content-Type": "application/json; charset=utf-8", ...corsHeaders },
+        });
+      }
+      return jsonResponse({ error: "REQUEST_IN_PROGRESS" }, 409);
     }
 
-    const rateKey = `rate_${clientIp}`;
-    const rawRate = await env.KV_CREDITS.get(rateKey);
-    const currentRate = Number.parseInt(rawRate || "0", 10);
-    await env.KV_CREDITS.put(rateKey, (currentRate + 1).toString(), { expirationTtl: 86400 });
-
-    const uidRateKey = `uid_rate_${uid}`;
-    const rawUidRate = await env.KV_CREDITS.get(uidRateKey);
-    const currentUidRate = Number.parseInt(rawUidRate || "0", 10);
-    if (currentUidRate > 25) {
-       console.warn("UID Rate limit hit:", uid, "count:", currentUidRate);
-       return new Response(JSON.stringify({ error: "Too Many Requests (UID)" }), { status: 429, headers: corsHeaders });
+    await env.DB.prepare(`DELETE FROM api_requests WHERE created_at < datetime('now', '-7 days')`).run();
+    const reservation = await env.DB.prepare(`
+      INSERT INTO api_requests (request_id, user_id, status, created_at)
+      VALUES (?1, ?2, 'processing', datetime('now'))
+      ON CONFLICT(request_id) DO NOTHING
+    `).bind(requestId, uid).run();
+    if (reservation.meta?.changes !== 1) {
+      return jsonResponse({ error: "REQUEST_IN_PROGRESS" }, 409);
     }
-    await env.KV_CREDITS.put(uidRateKey, (currentUidRate + 1).toString(), { expirationTtl: 86400 });
 
-    const today = new Date().toISOString().split('T')[0];
+    const clientIp = request.headers.get("cf-connecting-ip") || "unknown";
+    const ipAllowed = await incrementRateLimit(env, `rate_${clientIp}`, 100);
+    const userAllowed = await incrementRateLimit(env, `uid_rate_${uid}`, 25);
+    if (!ipAllowed || !userAllowed) {
+      return await finishRequest(env, requestId, { error: "RATE_LIMITED" }, 429);
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
     const { results } = await env.DB.prepare(`
       INSERT INTO users (user_id, credits, last_reset)
-      VALUES (?1, 2, ?2)
+      VALUES (?1, 3, ?2)
       ON CONFLICT(user_id) DO UPDATE SET
-        credits = CASE WHEN users.last_reset != ?2 THEN MAX(3, users.credits) - 1 ELSE users.credits - 1 END,
+        credits = CASE
+          WHEN COALESCE(users.last_reset, '') != ?2 THEN MAX(3, COALESCE(users.credits, 0)) - 1
+          ELSE COALESCE(users.credits, 3) - 1
+        END,
         last_reset = ?2
-      WHERE (users.last_reset != ?2 OR users.credits > 0)
+      WHERE (COALESCE(users.last_reset, '') != ?2 OR COALESCE(users.credits, 0) > 0)
       RETURNING credits;
     `).bind(uid, today).all();
 
     if (!results || results.length === 0) {
-      return new Response(JSON.stringify({ error: "INSUFFICIENT_CREDITS", credits: 0 }), { status: 403, headers: { "Content-Type": "application/json", ...corsHeaders } });
+      return await finishRequest(env, requestId, { error: "INSUFFICIENT_CREDITS", credits: 0 }, 403);
     }
 
     const saldoFinal = results[0].credits;
+    creditConsumed = true;
     const result = await generateAiContent(env, { persona, isRizz, language, photoBase64 });
 
     if (result.error) {
-      // Refund credit on failure
-      await env.DB.prepare(`UPDATE users SET credits = credits + 1 WHERE user_id = ?`).bind(uid).run();
-      return new Response(JSON.stringify({ error: "AI_ERROR", credits: saldoFinal + 1 }), { status: 502, headers: { "Content-Type": "application/json", ...corsHeaders } });
+      console.error("AI generation failed:", result.error);
+      await env.DB.prepare(`UPDATE users SET credits = COALESCE(credits, 0) + 1 WHERE user_id = ?`).bind(uid).run();
+      creditConsumed = false;
+      return await finishRequest(env, requestId, { error: "AI_ERROR", credits: saldoFinal + 1 }, 502);
     }
 
-    return new Response(JSON.stringify({ result: result.content, credits: saldoFinal }), { headers: { "Content-Type": "application/json", ...corsHeaders } });
+    return await finishRequest(env, requestId, { result: result.content, credits: saldoFinal }, 200);
 
   } catch (err) {
     console.error("Worker error handleAppRequest:", err);
-    return new Response(JSON.stringify({ error: "INTERNAL_ERROR", message: "Failed to process request" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json", ...corsHeaders }
-    });
+    const response = { error: "INTERNAL_ERROR", message: "Failed to process request" };
+    if (creditConsumed) {
+      try {
+        await env.DB.prepare(
+          `UPDATE users SET credits = COALESCE(credits, 0) + 1 WHERE user_id = ?`,
+        ).bind(uid).run();
+      } catch (refundError) {
+        console.error("Failed to refund credit after request failure:", refundError);
+      }
+    }
+    if (requestId) {
+      try {
+        return await finishRequest(env, requestId, response, 500);
+      } catch (saveError) {
+        console.error("Failed to persist idempotent error response:", saveError);
+      }
+    }
+    return jsonResponse(response, 500);
   }
 }
 
-/**
- * Syncs the true credit balance from the database.
- */
+async function incrementRateLimit(env, key, limit) {
+  const rawCount = await env.KV_CREDITS.get(key);
+  const count = Number.parseInt(rawCount || "0", 10);
+  if (!Number.isSafeInteger(count) || count >= limit) return false;
+  await env.KV_CREDITS.put(key, String(count + 1), { expirationTtl: 86400 });
+  return true;
+}
+
 async function handleSyncCredits(request, env, uid) {
   try {
-    const today = new Date().toISOString().split('T')[0];
-    
-    // Attempt to initialize daily credits if not present
+    const today = new Date().toISOString().slice(0, 10);
     await env.DB.prepare(`
       INSERT INTO users (user_id, credits, last_reset)
       VALUES (?1, 3, ?2)
       ON CONFLICT(user_id) DO UPDATE SET
-        credits = CASE WHEN users.last_reset != ?2 THEN MAX(3, users.credits) ELSE users.credits END,
+        credits = CASE
+          WHEN COALESCE(users.last_reset, '') != ?2 THEN MAX(3, COALESCE(users.credits, 0))
+          ELSE COALESCE(users.credits, 3)
+        END,
         last_reset = ?2
-      WHERE users.last_reset != ?2;
+      WHERE COALESCE(users.last_reset, '') != ?2 OR users.credits IS NULL;
     `).bind(uid, today).run();
 
     const { results } = await env.DB.prepare(`SELECT credits FROM users WHERE user_id = ?`).bind(uid).all();
-    return new Response(JSON.stringify({ success: true, credits: results[0]?.credits || 3 }), { headers: { "Content-Type": "application/json", ...corsHeaders } });
+    if (!results?.length || !Number.isInteger(results[0].credits)) {
+      throw new Error("Credit balance missing after sync");
+    }
+    return jsonResponse({ success: true, credits: results[0].credits });
   } catch (err) {
     console.error("Sync credits error:", err);
-    return new Response(JSON.stringify({ error: "INTERNAL_ERROR", message: "Failed to sync credits" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json", ...corsHeaders }
-    });
+    return jsonResponse({ error: "INTERNAL_ERROR", message: "Failed to sync credits" }, 500);
   }
 }
 
-/**
- * Handles explicit claim reward from the app (used when SSV is unavailable, e.g. test ads or mock).
- */
-async function handleClaimReward(request, env, uid) {
-  try {
-    // Rate limit: max 5 claims per day per UID
-    const claimKey = `claim_${uid}`;
-    const claims = Number.parseInt(await env.KV_CREDITS.get(claimKey) || "0", 10);
-    if (claims >= 5) {
-      return new Response(JSON.stringify({ error: "Claim limit reached" }), { status: 429, headers: { "Content-Type": "application/json", ...corsHeaders } });
-    }
-    await env.KV_CREDITS.put(claimKey, (claims + 1).toString(), { expirationTtl: 86400 });
-
-    const today = new Date().toISOString().split('T')[0];
-    const { results } = await env.DB.prepare(`
-      INSERT INTO users (user_id, credits, last_reset)
-      VALUES (?1, 3, ?2)
-      ON CONFLICT(user_id) DO UPDATE SET
-        credits = users.credits + 3,
-        last_reset = CASE WHEN users.last_reset != ?2 THEN ?2 ELSE users.last_reset END
-      RETURNING credits;
-    `).bind(uid, today).all();
-    
-    return new Response(JSON.stringify({ success: true, credits: results[0].credits }), { headers: { "Content-Type": "application/json", ...corsHeaders } });
-  } catch (err) {
-    console.error("Claim reward error:", err);
-    return new Response(JSON.stringify({ error: "INTERNAL_ERROR", message: "Failed to claim reward" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json", ...corsHeaders }
-    });
-  }
-}
-
-/**
- * Handles AdMob SSV.
- */
 async function handleAdMobSsv(request, env) {
   try {
-    const { params, fullQueryString } = await parseSsvParams(request, new URL(request.url));
+    const { params, fullQueryString, error } = await parseSsvParams(request, new URL(request.url));
+    if (error) return new Response(error, { status: 400, headers: corsHeaders });
+    const clientIp = request.headers.get("cf-connecting-ip") || "unknown";
+    if (!(await incrementRateLimit(env, `ssv_rate_${clientIp}`, 500))) {
+      return new Response("Too many SSV callbacks", { status: 429, headers: corsHeaders });
+    }
     const uid = params.get("custom_data");
     const signature = params.get("signature");
     const keyId = params.get("key_id");
+    const transactionId = params.get("transaction_id");
 
-    if (!signature || !keyId || !uid) return new Response("OK", { status: 200 });
+    if (!signature || !keyId || !uid || !transactionId ||
+        uid.length > 128 || !/^[A-Za-z0-9:_-]+$/.test(uid) ||
+        transactionId.length > 256 || !/^[A-Za-z0-9:_-]+$/.test(transactionId)) {
+      return new Response("Invalid SSV parameters", { status: 400, headers: corsHeaders });
+    }
 
     const isValid = await verifyAdMobSignature(env, fullQueryString, signature, keyId);
-    if (!isValid) return new Response("Forbidden", { status: 403 });
+    if (!isValid) return new Response("Forbidden", { status: 403, headers: corsHeaders });
 
-    const txKey = `tx_${params.get("transaction_id")}`;
-    if (await env.KV_CREDITS.get(txKey)) return new Response("OK", { status: 200 });
-    await env.KV_CREDITS.put(txKey, "1", { expirationTtl: 2592000 });
-
-    await env.DB.prepare(`INSERT INTO users (user_id, credits, last_reset) VALUES (?1, 6, '') ON CONFLICT(user_id) DO UPDATE SET credits = users.credits + 3;`).bind(uid).run();
+    const today = new Date().toISOString().slice(0, 10);
+    await env.DB.batch([
+      env.DB.prepare(`
+        INSERT INTO reward_transactions (transaction_id, user_id, created_at)
+        VALUES (?1, ?2, datetime('now'))
+        ON CONFLICT(transaction_id) DO NOTHING
+      `).bind(transactionId, uid),
+      env.DB.prepare(`
+        INSERT INTO users (user_id, credits, last_reset)
+        SELECT ?1, 6, ?2 WHERE changes() = 1
+        ON CONFLICT(user_id) DO UPDATE SET
+          credits = CASE WHEN COALESCE(users.last_reset, '') != ?2
+            THEN MAX(3, COALESCE(users.credits, 0)) + 3
+            ELSE COALESCE(users.credits, 0) + 3
+          END,
+          last_reset = ?2
+      `).bind(uid, today),
+    ]);
     return new Response("OK", { status: 200, headers: corsHeaders });
   } catch (error) {
     console.error("AdMob SSV Error:", error);
-    return new Response("Error", { status: 500 });
+    return new Response("Error", { status: 500, headers: corsHeaders });
   }
 }
 
@@ -238,28 +323,39 @@ async function verifyFirebaseAuth(token, env) {
     }
     const parts = token.split(".");
     if (parts.length !== 3) return null;
-    let base64 = parts[1].replaceAll("-", "+").replaceAll("_", "/");
-    const pad = base64.length % 4 === 0 ? '' : '='.repeat(4 - (base64.length % 4));
-    const payload = JSON.parse(atob(base64 + pad));
+    const header = JSON.parse(atob(padBase64(parts[0].replaceAll("-", "+").replaceAll("_", "/"))));
+    const payload = JSON.parse(atob(padBase64(parts[1].replaceAll("-", "+").replaceAll("_", "/"))));
 
     const now = Math.floor(Date.now() / 1e3);
     const expectedIss = `https://securetoken.google.com/${env.FIREBASE_PROJECT_ID}`;
-    if (!payload.sub || typeof payload.sub !== "string" || payload.sub.length === 0) return null;
-    if (payload.exp < now || payload.aud !== env.FIREBASE_PROJECT_ID || payload.iss !== expectedIss) return null;
+    if (header.alg !== "RS256" || !header.kid ||
+        typeof payload.sub !== "string" || payload.sub.length === 0 || payload.sub.length > 128 ||
+        typeof payload.exp !== "number" || payload.exp < now ||
+        typeof payload.iat !== "number" || payload.iat > now + 60 ||
+        typeof payload.auth_time !== "number" || payload.auth_time > now + 60 ||
+        payload.aud !== env.FIREBASE_PROJECT_ID || payload.iss !== expectedIss) {
+      return null;
+    }
 
     let jwks = await env.KV_CREDITS.get("firebase_jwks", { type: "json" });
-    if (!jwks) {
-      jwks = await (await fetch("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com")).json();
-      await env.KV_CREDITS.put("firebase_jwks", JSON.stringify(jwks), { expirationTtl: 3600 });
+    if (!jwks || !Array.isArray(jwks.keys)) {
+      const jwksRes = await fetch("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com");
+      if (!jwksRes.ok) throw new Error(`JWKS fetch failed: ${jwksRes.status}`);
+      jwks = await jwksRes.json();
+      if (Array.isArray(jwks?.keys)) {
+        await env.KV_CREDITS.put("firebase_jwks", JSON.stringify(jwks), { expirationTtl: 3600 });
+      }
     }
-    const header = JSON.parse(atob(parts[0]));
-    let jwk = jwks.keys.find((k) => k.kid === header.kid);
+    let jwk = jwks?.keys?.find((k) => k.kid === header.kid);
     if (!jwk) {
       // Force-refresh JWKS from Google (cache may be stale after key rotation)
       console.warn("Firebase Auth: kid not in cache, refreshing JWKS. kid:", header.kid);
-      const freshJwks = await (await fetch(
+      const freshRes = await fetch(
         "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
-      )).json();
+      );
+      if (!freshRes.ok) throw new Error(`JWKS refresh failed: ${freshRes.status}`);
+      const freshJwks = await freshRes.json();
+      if (!Array.isArray(freshJwks?.keys)) return null;
       await env.KV_CREDITS.put("firebase_jwks", JSON.stringify(freshJwks), { expirationTtl: 3600 });
       jwk = freshJwks.keys.find((k) => k.kid === header.kid);
       if (!jwk) {
@@ -268,11 +364,62 @@ async function verifyFirebaseAuth(token, env) {
       }
     }
     const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
-    const signature = Uint8Array.from(atob(parts[2].replaceAll("-", "+").replaceAll("_", "/")), c => c.codePointAt(0));
+    const signature = Uint8Array.from(atob(padBase64(parts[2].replaceAll("-", "+").replaceAll("_", "/"))), c => c.codePointAt(0));
     return (await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, signature, new TextEncoder().encode(parts[0] + "." + parts[1]))) ? payload.sub : null;
   } catch (e) {
     console.error("Firebase Auth Verify Error:", e);
     return null;
+  }
+}
+
+async function verifyFirebaseAppCheck(token, env) {
+  try {
+    if (!env.FIREBASE_PROJECT_NUMBER || !env.FIREBASE_APP_ID) return false;
+    const parts = token.split(".");
+    if (parts.length !== 3) return false;
+    const header = JSON.parse(atob(padBase64(parts[0].replaceAll("-", "+").replaceAll("_", "/"))));
+    const payload = JSON.parse(atob(padBase64(parts[1].replaceAll("-", "+").replaceAll("_", "/"))));
+    const projectNumber = env.FIREBASE_PROJECT_NUMBER;
+    const expectedAudience = `projects/${projectNumber}`;
+    const now = Math.floor(Date.now() / 1e3);
+
+    if (header.alg !== "RS256" || !header.kid ||
+        typeof payload.sub !== "string" || payload.sub !== env.FIREBASE_APP_ID ||
+        typeof payload.exp !== "number" || payload.exp < now ||
+        typeof payload.iat !== "number" || payload.iat > now + 60 ||
+        payload.iss !== `https://firebaseappcheck.googleapis.com/${projectNumber}` ||
+        !(payload.aud === expectedAudience ||
+          (Array.isArray(payload.aud) && payload.aud.includes(expectedAudience)))) {
+      return false;
+    }
+
+    let jwks = await env.KV_CREDITS.get("app_check_jwks", { type: "json" });
+    if (!jwks || !Array.isArray(jwks.keys) || !jwks.keys.some((key) => key.kid === header.kid)) {
+      const response = await fetch("https://firebaseappcheck.googleapis.com/v1/jwks");
+      if (!response.ok) throw new Error(`App Check JWKS fetch failed: ${response.status}`);
+      jwks = await response.json();
+      if (!Array.isArray(jwks?.keys)) throw new Error("App Check JWKS response has no keys");
+      await env.KV_CREDITS.put("app_check_jwks", JSON.stringify(jwks), { expirationTtl: 3600 });
+    }
+
+    const jwk = jwks.keys.find((key) => key.kid === header.kid);
+    if (!jwk) return false;
+    const key = await crypto.subtle.importKey(
+      "jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"],
+    );
+    const signature = Uint8Array.from(
+      atob(padBase64(parts[2].replaceAll("-", "+").replaceAll("_", "/"))),
+      (character) => character.codePointAt(0),
+    );
+    return crypto.subtle.verify(
+      "RSASSA-PKCS1-v1_5",
+      key,
+      signature,
+      new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
+    );
+  } catch (error) {
+    console.error("Firebase App Check Verify Error:", error);
+    return false;
   }
 }
 
@@ -323,11 +470,15 @@ function padBase64(b64) {
 async function verifyAdMobSignature(env, fullQueryString, signature, keyId) {
   try {
     let keysData = await env.KV_CREDITS.get("admob_keys", { type: "json" });
-    if (!keysData) {
-      keysData = await (await fetch("https://www.gstatic.com/admob/reward/verifier-keys.json")).json();
-      await env.KV_CREDITS.put("admob_keys", JSON.stringify(keysData), { expirationTtl: 604800 });
+    if (!keysData || !Array.isArray(keysData.keys)) {
+      const keysRes = await fetch("https://www.gstatic.com/admob/reward/verifier-keys.json");
+      if (!keysRes.ok) throw new Error(`AdMob keys fetch failed: ${keysRes.status}`);
+      keysData = await keysRes.json();
+      if (Array.isArray(keysData?.keys)) {
+        await env.KV_CREDITS.put("admob_keys", JSON.stringify(keysData), { expirationTtl: 604800 });
+      }
     }
-    const keyObj = keysData.keys.find(k => k.keyId.toString() === keyId.toString());
+    const keyObj = keysData?.keys?.find(k => k.keyId.toString() === keyId.toString());
     if (!keyObj) {
       console.warn("AdMob SSV: key_id not found:", keyId);
       return false;
@@ -409,50 +560,60 @@ async function generateAiContent(env, { persona, isRizz, language, photoBase64 }
   - Emojis are allowed only if they fit style (max 1-2).
   - Respond ONLY with the final ${mode} text. No intros, no quotation marks, no explanations.`;
 
-  let attempt = 0;
-  while (attempt < 2) {
-    try {
-      attempt++;
-      const response = await fetch(`${env.AZURE_ENDPOINT}/openai/deployments/${env.AZURE_DEPLOYMENT}/chat/completions?api-version=2024-02-15-preview`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "api-key": env.AZURE_API_KEY },
-        body: JSON.stringify({
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: [{ type: "text", text: "Respond to image." }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${photoBase64}` } }] }
-          ],
-          max_tokens: 600,
-          temperature: 0.9
-        })
-      });
-
-      if (!response.ok) {
-        const errText = await response.text();
-        if (attempt < 2 && (response.status === 429 || response.status >= 500)) {
-          console.warn(`Azure OpenAI error ${response.status}. Retrying...`);
-          await new Promise(r => setTimeout(r, 1000));
-          continue;
-        }
-        throw new Error(errText);
-      }
-      
-      const payload = await response.json();
-      return { content: payload.choices[0].message.content };
-    } catch (err) {
-      if (attempt >= 2 || (err.message && !err.message.includes("429") && !err.message.includes("50"))) {
-         return { error: err.message };
-      }
-    }
+  if (!env.AZURE_ENDPOINT || !env.AZURE_DEPLOYMENT || !env.AZURE_API_KEY) {
+    return { error: "Azure OpenAI configuration is missing" };
   }
-  return { error: "Failed after retries" };
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await fetch(`${env.AZURE_ENDPOINT}/openai/deployments/${env.AZURE_DEPLOYMENT}/chat/completions?api-version=2024-02-15-preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "api-key": env.AZURE_API_KEY },
+      signal: controller.signal,
+      body: JSON.stringify({
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: [{ type: "text", text: "Respond to image." }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${photoBase64}` } }] }
+        ],
+        max_tokens: 600,
+        temperature: 0.9
+      })
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      return { error: `Azure OpenAI HTTP ${response.status}: ${errText}` };
+    }
+
+    const payload = await response.json();
+    const content = payload?.choices?.[0]?.message?.content?.trim();
+    if (!content) return { error: "Empty AI response (possibly blocked by content filter)" };
+    return { content };
+  } catch (err) {
+    return { error: err?.message || String(err) };
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 async function parseSsvParams(request, url) {
   let params = url.searchParams;
   let fullQueryString = url.search.substring(1);
-  if (request.method === "POST" && (request.headers.get("content-type") || "").includes("form-urlencoded")) {
-    fullQueryString = await request.text();
+  if (request.method === "POST") {
+    if (!/^application\/x-www-form-urlencoded(?:\s*;|$)/i.test(request.headers.get("Content-Type") || "")) {
+      return { error: "Unsupported content type" };
+    }
+    const contentLength = request.headers.get("Content-Length");
+    if (contentLength && (!/^\d+$/.test(contentLength) || Number(contentLength) > 16384)) {
+      return { error: "SSV request too large" };
+    }
+    fullQueryString = await readBodyText(request, 16384);
+    if (fullQueryString === null) return { error: "SSV request too large" };
     params = new URLSearchParams(fullQueryString);
+  }
+  if (new TextEncoder().encode(fullQueryString).byteLength > 16384) {
+    return { error: "SSV request too large" };
   }
   return { params, fullQueryString };
 }

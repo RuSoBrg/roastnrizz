@@ -4,7 +4,8 @@ allprojects {
         mavenCentral()
     }
     // Force a single Android Preferences location to fix AndroidLocationsBuildService conflicts
-    System.setProperty("ANDROID_USER_HOME", System.getenv("USERPROFILE") + "/.android")
+    val userHome = System.getenv("USERPROFILE") ?: System.getProperty("user.home")
+    System.setProperty("ANDROID_USER_HOME", "$userHome/.android")
 }
 
 val newBuildDir: Directory =

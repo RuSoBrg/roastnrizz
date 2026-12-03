@@ -1,5 +1,5 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'package:roast_n_rizz/l10n/app_localizations.dart';
@@ -54,9 +54,9 @@ class _ResultPageWidgetState extends State<ResultPageWidget> {
       debugPrint('ResultPageWidget: share failed: $e');
       if (mounted) {
         final l10n = AppLocalizations.of(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(l10n.shareUnableToShare)),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(l10n.shareUnableToShare)));
       }
     } finally {
       if (mounted) setState(() => _isSharing = false);
@@ -74,6 +74,9 @@ class _ResultPageWidgetState extends State<ResultPageWidget> {
       alignment: Alignment.bottomCenter,
       child: Container(
         width: double.infinity,
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.42,
+        ),
         padding: const EdgeInsets.fromLTRB(20, 36, 20, 20),
         decoration: const BoxDecoration(
           gradient: LinearGradient(
@@ -83,32 +86,32 @@ class _ResultPageWidgetState extends State<ResultPageWidget> {
             stops: [0.0, 0.4, 1.0],
           ),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${widget.modeName}: ${widget.persona}',
-              style: theme.textTheme.labelLarge?.copyWith(
-                color: Colors.white70,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${widget.modeName}: ${widget.persona}',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: Colors.white70,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              widget.responseText,
-              textAlign: TextAlign.start,
-              maxLines: 6,
-              overflow: TextOverflow.fade,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: Colors.white,
-                fontWeight: FontWeight.w600,
-                fontSize: 15,
-                height: 1.25,
+              const SizedBox(height: 6),
+              Text(
+                widget.responseText,
+                textAlign: TextAlign.start,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 15,
+                  height: 1.25,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -122,7 +125,7 @@ class _ResultPageWidgetState extends State<ResultPageWidget> {
               child: Align(
                 alignment: Alignment.center,
                 child: Semantics(
-                  label: "Generated result image",
+                  label: AppLocalizations.of(context).generatedResultImage,
                   child: Image.memory(widget.imageBytes, fit: BoxFit.contain),
                 ),
               ),
@@ -168,7 +171,7 @@ class _ResultPageWidgetState extends State<ResultPageWidget> {
               child: _ActionButton(
                 color: modeColor,
                 icon: Icons.close,
-                tooltip: 'Close result',
+                tooltip: AppLocalizations.of(context).closeResult,
                 onPressed: () => Navigator.of(context).maybePop(),
               ),
             ),
@@ -178,8 +181,10 @@ class _ResultPageWidgetState extends State<ResultPageWidget> {
               right: 18,
               child: _ActionButton(
                 color: modeColor,
-                icon: _isSharing ? Icons.hourglass_top_rounded : Icons.share_rounded,
-                tooltip: 'Share result',
+                icon: _isSharing
+                    ? Icons.hourglass_top_rounded
+                    : Icons.share_rounded,
+                tooltip: AppLocalizations.of(context).shareResult,
                 onPressed: _isSharing ? () {} : _onShare,
               ),
             ),

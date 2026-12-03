@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'package:roast_n_rizz/config/app_config.dart';
@@ -28,7 +30,18 @@ class GetRoastCall {
   static const _requestTimeout = Duration(seconds: 30);
   static const _maxPersonaLength = 80;
 
-  static final http.Client _client = http.Client();
+  static http.Client _client = http.Client();
+
+  /// Overrides the underlying HTTP client for unit tests.
+  @visibleForTesting
+  static set clientOverride(http.Client? override) {
+    _client = override ?? http.Client();
+  }
+
+  static Map<String, String> _appCheckHeaders(String? token) {
+    if (token == null) return const {};
+    return {'X-Firebase-AppCheck': token};
+  }
 
   /// Submits a photo to the AI service with automatic retry on transient failures.
   static Future<ApiCallResponse> call({
@@ -39,34 +52,44 @@ class GetRoastCall {
     String? appCheckToken,
     bool isRizz = false,
   }) async {
+    final idempotencyKey = _newIdempotencyKey();
     return _withRetry(() async {
-      final uri = Uri.tryParse(AppConfig.workerUrl);
-      if (uri == null || !_isAllowedWorkerUri(uri)) {
-        return const ApiCallResponse(statusCode: 503, bodyText: 'Service not configured.');
+      final uri = _workerBaseUri();
+      if (uri == null) {
+        return const ApiCallResponse(
+          statusCode: 503,
+          bodyText: 'Service not configured.',
+        );
       }
 
       final safePersona = (persona ?? 'stand-up comedian').trim();
       if (safePersona.length > _maxPersonaLength) {
-        return const ApiCallResponse(statusCode: 400, bodyText: 'Persona too long.');
+        return const ApiCallResponse(
+          statusCode: 400,
+          bodyText: 'Persona too long.',
+        );
       }
 
       final Map<String, String> headers = {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $authToken',
         'Connection': 'keep-alive',
-        if (appCheckToken != null) 'X-Firebase-AppCheck': appCheckToken,
+        'Idempotency-Key': idempotencyKey,
+        ..._appCheckHeaders(appCheckToken),
       };
 
-      final response = await _client.post(
-        uri,
-        headers: headers,
-        body: jsonEncode({
-          'photoBase64': photoBase64,
-          'language': language ?? '',
-          'persona': safePersona,
-          'isRizz': isRizz,
-        }),
-      ).timeout(_requestTimeout);
+      final response = await _client
+          .post(
+            uri,
+            headers: headers,
+            body: jsonEncode({
+              'photoBase64': photoBase64,
+              'language': language ?? '',
+              'persona': safePersona,
+              'isRizz': isRizz,
+            }),
+          )
+          .timeout(_requestTimeout);
 
       return ApiCallResponse(
         statusCode: response.statusCode,
@@ -82,39 +105,24 @@ class GetRoastCall {
     String? appCheckToken,
   }) async {
     return _withRetry(() async {
-      final uri = Uri.parse('${AppConfig.workerUrl}/sync-credits');
-      final response = await _client.get(
-        uri,
-        headers: {
-          'Authorization': 'Bearer $authToken',
-          'Connection': 'keep-alive',
-          if (appCheckToken != null) 'X-Firebase-AppCheck': appCheckToken,
-        },
-      ).timeout(_requestTimeout);
-
-      return ApiCallResponse(
-        statusCode: response.statusCode,
-        bodyText: response.body,
-        jsonBody: _safeDecode(response.body),
-      );
-    });
-  }
-
-  /// Claims reward credits explicitly (fallback for when SSV is not configured/available).
-  static Future<ApiCallResponse> claimReward({
-    required String authToken,
-    String? appCheckToken,
-  }) async {
-    return _withRetry(() async {
-      final uri = Uri.parse('${AppConfig.workerUrl}/claim-reward');
-      final response = await _client.post(
-        uri,
-        headers: {
-          'Authorization': 'Bearer $authToken',
-          'Connection': 'keep-alive',
-          if (appCheckToken != null) 'X-Firebase-AppCheck': appCheckToken,
-        },
-      ).timeout(_requestTimeout);
+      final baseUri = _workerBaseUri();
+      if (baseUri == null) {
+        return const ApiCallResponse(
+          statusCode: 503,
+          bodyText: 'Service not configured.',
+        );
+      }
+      final uri = baseUri.replace(path: '/sync-credits');
+      final response = await _client
+          .get(
+            uri,
+            headers: {
+              'Authorization': 'Bearer $authToken',
+              'Connection': 'keep-alive',
+              ..._appCheckHeaders(appCheckToken),
+            },
+          )
+          .timeout(_requestTimeout);
 
       return ApiCallResponse(
         statusCode: response.statusCode,
@@ -135,7 +143,9 @@ class GetRoastCall {
   }
 
   /// Simple retry logic for transient network or server errors.
-  static Future<ApiCallResponse> _withRetry(Future<ApiCallResponse> Function() action) async {
+  static Future<ApiCallResponse> _withRetry(
+    Future<ApiCallResponse> Function() action,
+  ) async {
     int attempts = 0;
     while (true) {
       try {
@@ -158,14 +168,35 @@ class GetRoastCall {
   }
 
   static bool _isAllowedWorkerUri(Uri uri) {
-    final isLocal = uri.scheme == 'http' && (uri.host == 'localhost' || uri.host == '127.0.0.1');
-    return uri.host.isNotEmpty && (uri.scheme == 'https' || isLocal);
+    final isLocal =
+        uri.scheme == 'http' &&
+        (uri.host == 'localhost' || uri.host == '127.0.0.1');
+    return uri.host.isNotEmpty &&
+        uri.userInfo.isEmpty &&
+        uri.query.isEmpty &&
+        uri.fragment.isEmpty &&
+        (uri.path.isEmpty || uri.path == '/') &&
+        (uri.scheme == 'https' || isLocal);
+  }
+
+  static Uri? _workerBaseUri() {
+    final uri = Uri.tryParse(AppConfig.workerUrl);
+    return uri != null && _isAllowedWorkerUri(uri) ? uri : null;
+  }
+
+  static String _newIdempotencyKey() {
+    final bytes = List<int>.generate(24, (_) => Random.secure().nextInt(256));
+    return base64Url.encode(bytes).replaceAll('=', '');
   }
 
   static String roastText(Map<String, dynamic>? jsonBody, String bodyText) {
-    String clean(String s) => s.trim().replaceAll(RegExp('(^["\u201c\u201d\']+|["\u201c\u201d\']+\$)'), '');
+    String clean(String s) => s.trim().replaceAll(
+      RegExp('(^["\u201c\u201d\']+|["\u201c\u201d\']+\$)'),
+      '',
+    );
     if (jsonBody != null) {
-      final text = jsonBody['result'] ?? jsonBody['text'] ?? jsonBody['message'];
+      final text =
+          jsonBody['result'] ?? jsonBody['text'] ?? jsonBody['message'];
       if (text is String && text.isNotEmpty) return clean(text);
     }
     return bodyText.isNotEmpty ? clean(bodyText) : 'No response generated.';

@@ -47,9 +47,9 @@ be committed.
 
 The Worker source and Wrangler configuration are in `workers/`. See
 `workers/README.md` for local development, deployment, and upstream service
-configuration. The HTTP client is ready to send requests to its `/roast`
-endpoint using the existing `http` package. Local sample responses are used
-only as a fallback when the Worker cannot respond.
+configuration. The app calls the Worker base URL for generation and its
+`/sync-credits` endpoint for balances. Generation retries reuse an idempotency
+key, and production rewarded-ad credits are verified by AdMob SSV.
 
 ## Code map
 
@@ -61,6 +61,8 @@ only as a fallback when the Worker cannot respond.
   persona, response, and Android share action.
 - `lib/backend/api_requests/api_calls.dart` defines the HTTP contract for the
   Cloudflare Worker. Configure its URL only in `lib/config/app_config.dart`.
+- Material and Cupertino components/localization are provided by the standalone
+  `material_ui` and `cupertino_ui` packages.
 - `assets/images/roast_n_rizz_logo.png` is the shared in-app and launcher logo.
 
 ## Android permissions
