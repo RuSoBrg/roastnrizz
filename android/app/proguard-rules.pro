@@ -36,3 +36,11 @@
 
 # Enable aggressive resource shrinking compatibility
 -keepattributes SourceFile,LineNumberTable,Signature,EnclosingMethod,InnerClasses,AnnotationDefault,*Annotation*
+
+# WorkManager reflectively instantiates its generated Room database implementation.
+-keep class androidx.work.impl.WorkDatabase { *; }
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep class androidx.room.** { *; }
+-keep class androidx.work.** { *; }
+-keep class androidx.startup.** { *; }
